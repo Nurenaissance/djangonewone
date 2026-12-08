@@ -132,3 +132,44 @@ def oauth_token(request):
         })
 
     return JsonResponse({"error": "unsupported_grant_type"}, status=400)
+
+
+# Service-bearer lifetime: short enough that a stolen service token expires
+# fast, long enough that the frontend doesn't roundtrip on every API call.
+SERVICE_TOKEN_LIFETIME_SECONDS = 300  # 5 minutes
+
+
+@csrf_exempt
+def exchange_token(request):
+    """Mint a short-lived service JWT for the authenticated caller.
+
+    The frontend calls this with its long-lived access JWT in the Authorization
+    header (handled by JWTAuthMiddleware, which sets request.user_id and
+    request.tenant_id). We re-mint a token with a "service" scope and a much
+    shorter expiry so the credential that traverses FastAPI/Node has a tight
+    blast radius.
+    """
+    if request.method != "POST":
+        return JsonResponse({"error": "method_not_allowed"}, status=405)
+
+    user_id = getattr(request, "user_id", None)
+    tenant_id = getattr(request, "tenant_id", None)
+    if not user_id:
+        # JWTAuthMiddleware would normally 401 before we get here; this branch
+        # only fires if something is misconfigured. Be explicit anyway.
+        return JsonResponse({"error": "unauthorized"}, status=401)
+
+    now = datetime.datetime.utcnow()
+    payload = {
+        "sub": str(user_id),
+        "tenant_id": str(tenant_id) if tenant_id else None,
+        "scope": "service",
+        "iat": now,
+        "exp": now + datetime.timedelta(seconds=SERVICE_TOKEN_LIFETIME_SECONDS),
+    }
+
+    return JsonResponse({
+        "token": jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM),
+        "expires_in": SERVICE_TOKEN_LIFETIME_SECONDS,
+        "token_type": "Bearer",
+    })

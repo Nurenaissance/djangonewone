@@ -38,47 +38,33 @@ EXCLUDED_PATHS = [
     "/interviews/public/finalize/",  # Naad 2.0 candidate flow finalize (records DB row from uploaded URLs)
 ]
 
-# Origins that bypass authentication (trusted internal services)
-BYPASS_AUTH_ORIGINS = [
-    'https://nurenaiautomatic-b7hmdnb4fzbpbtbh.canadacentral-01.azurewebsites.net'
-]
+# 28 Nov 2026 — auth-bypass paths removed after an audit found three ways past this middleware:
+#   * ?api_key=<key> in the URL (keys end up in logs, proxies and browser history)
+#   * any request whose Origin OR Referer merely *started with* an old Azure hostname — both
+#     headers are attacker-controlled, and startswith() also matched evil.com suffixes
+#   * an X-Trusted-Source header whose value was a fixed, guessable string
+# Nothing in production used them: of 41 n8n workflows, all pass the key as the X-Api-Key
+# header, 0 used the query parameter and 0 used X-Trusted-Source.
+# What remains is the header only, read from the environment, compared in constant time.
+import hmac as _hmac
 
-# Trusted source identifiers (for X-Trusted-Source header)
-TRUSTED_SOURCES = [
-    'nurenaiautomatic'
-]
+N8N_API_KEY = os.environ.get("N8N_API_KEY", "")
 
-# Simple API key for n8n bypass (easier to configure than service keys)
-N8N_API_KEY = 'n8n-nuren-2026'
+EMPLOYEE_BLOCKED_PREFIXES = ("/contacts", "/contact/", "/get-contacts", "/contacts-by-phone", "/contacts_by_tenant",
+                             "/contacts_of_account", "/export-contacts", "/whatsapp_convo_get", "/update-contacts")
+
 
 def is_trusted_request(request):
-    """Check if request is from a trusted source via multiple methods"""
-    # Check simple X-Api-Key header (easiest for n8n)
+    """True only for a caller presenting the shared integration key in the X-Api-Key header.
+
+    Fails closed: if N8N_API_KEY is unset, no request is ever trusted."""
+    if not N8N_API_KEY:
+        return False
     api_key = request.META.get('HTTP_X_API_KEY', '')
-    if api_key == N8N_API_KEY:
-        return True
+    if not api_key:
+        return False
+    return _hmac.compare_digest(str(api_key), str(N8N_API_KEY))
 
-    # Check query parameter ?api_key=xxx
-    api_key_param = request.GET.get('api_key', '')
-    if api_key_param == N8N_API_KEY:
-        return True
-
-    # Check Origin header
-    origin = request.META.get('HTTP_ORIGIN', '')
-    if any(origin.startswith(allowed) for allowed in BYPASS_AUTH_ORIGINS):
-        return True
-
-    # Check Referer header
-    referer = request.META.get('HTTP_REFERER', '')
-    if any(referer.startswith(allowed) for allowed in BYPASS_AUTH_ORIGINS):
-        return True
-
-    # Check custom X-Trusted-Source header
-    trusted_source = request.META.get('HTTP_X_TRUSTED_SOURCE', '')
-    if trusted_source in TRUSTED_SOURCES:
-        return True
-
-    return False
 
 def is_valid_service_key(api_key):
     """
@@ -186,6 +172,12 @@ class JWTAuthMiddleware:
                     header_tenant_id, jwt_tenant_id, request.user_id,
                 )
             request.tenant_id = jwt_tenant_id or header_tenant_id
+
+            # Telecaller logins reach patient data only through clinic-api (scoped
+            # to their assigned leads); the shared contact/conversation routes
+            # here are refused for them.
+            if request.user_role == "employee" and any(request.path.startswith(pfx) for pfx in EMPLOYEE_BLOCKED_PREFIXES):
+                return JsonResponse({"error": "forbidden", "message": "Use the CRM chat for your assigned leads"}, status=403)
 
             # Handle system/service scope from JWT
             if request.scope == "service" or request.user_role == "system":

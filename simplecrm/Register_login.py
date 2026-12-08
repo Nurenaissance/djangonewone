@@ -509,6 +509,94 @@ def validate_invite_code(request):
         return JsonResponse({'valid': False, 'msg': str(e)}, status=500)
 
 
+def _mint_jwt_for_user(user) -> dict:
+    """Mint access+refresh JWTs for a logged-in user, matching LoginView format."""
+    from django.conf import settings as _settings
+    tenant_id = user.tenant.id
+    try:
+        tier = Tenant.objects.get(id=tenant_id).tier
+    except (Tenant.DoesNotExist, AttributeError):
+        tier = 'free'
+    now = datetime.datetime.utcnow()
+    base = {
+        "sub": str(user.id),
+        "tenant_id": str(tenant_id),
+        "tier": tier,
+        "role": user.role,
+        "iat": now,
+    }
+    access = jwt.encode(
+        {**base, "scope": "user", "exp": now + datetime.timedelta(seconds=_settings.JWT_ACCESS_TOKEN_LIFETIME)},
+        _settings.JWT_SECRET, algorithm=_settings.JWT_ALGORITHM,
+    )
+    refresh = jwt.encode(
+        {**base, "type": "refresh", "exp": now + datetime.timedelta(seconds=_settings.JWT_REFRESH_TOKEN_LIFETIME)},
+        _settings.JWT_SECRET, algorithm=_settings.JWT_ALGORITHM,
+    )
+    return {
+        'access_token': access,
+        'refresh_token': refresh,
+        'token_type': 'Bearer',
+        'expires_in': _settings.JWT_ACCESS_TOKEN_LIFETIME,
+        'tenant_id': tenant_id,
+        'user_id': user.id,
+        'role': user.role,
+        'tier': tier,
+    }
+
+
+def _verified_email_from_request(data) -> tuple[str, str]:
+    """Returns (email, google_uid) after server-side verification of the Firebase
+    ID token in the request body. Falls back to the unverified email field with
+    a warning during the rollout window — to be removed once the frontend ships
+    the id_token path."""
+    from .firebase_verify import verify_firebase_id_token, FirebaseTokenError
+    id_token = data.get('id_token') or data.get('idToken')
+    if id_token:
+        try:
+            claims = verify_firebase_id_token(id_token)
+        except FirebaseTokenError as exc:
+            raise ValueError(f"google_token_invalid: {exc}")
+        return claims['email'].strip().lower(), claims.get('sub') or claims.get('user_id', '')
+    # Backward-compat fallback: trust the email field. Deprecated — drop after
+    # frontend rollout. Until then, every fallback emits a loud warning so the
+    # tail of clients still using the old flow is visible.
+    fallback_email = (data.get('email') or '').strip().lower()
+    logger.warning(
+        "Google sign-in without id_token (deprecated, email=%s) — caller is "
+        "trusting the frontend's email claim. Update frontend to pass id_token.",
+        fallback_email,
+    )
+    return fallback_email, data.get('google_uid', '')
+
+
+@csrf_exempt
+def login_google(request):
+    """Sign in an existing user using a Firebase ID token. Returns JWT on success,
+    404 (status: not_registered) if the email has no account so the frontend
+    can route to signup."""
+    if request.method != 'POST':
+        return JsonResponse({'msg': 'Method not allowed'}, status=405)
+    try:
+        data = json.loads(request.body)
+        try:
+            email, _uid = _verified_email_from_request(data)
+        except ValueError as exc:
+            return JsonResponse({'msg': str(exc)}, status=401)
+        if not email:
+            return JsonResponse({'msg': 'Email is required'}, status=400)
+        user = CustomUser.objects.filter(email=email).first()
+        if not user:
+            return JsonResponse({'status': 'not_registered', 'email': email}, status=404)
+        payload = _mint_jwt_for_user(user)
+        payload['status'] = 'logged_in'
+        payload['username'] = user.username
+        return JsonResponse(payload)
+    except Exception as e:
+        logger.error(f"login_google error: {e}")
+        return JsonResponse({'msg': str(e)}, status=500)
+
+
 @csrf_exempt
 def register_google(request):
     if request.method != 'POST':
@@ -516,8 +604,10 @@ def register_google(request):
 
     try:
         data = json.loads(request.body)
-        email = data.get('email', '').strip()
-        google_uid = data.get('google_uid', '')
+        try:
+            email, google_uid = _verified_email_from_request(data)
+        except ValueError as exc:
+            return JsonResponse({'msg': str(exc)}, status=401)
         display_name = data.get('display_name', '').strip()
         mode = data.get('mode')  # "create" or "join"
         org_name = data.get('org_name', '').strip()
@@ -526,22 +616,16 @@ def register_google(request):
         if not email:
             return JsonResponse({'msg': 'Email is required'}, status=400)
 
-        # Check if user already exists — return their info for auto-login
+        # Existing user: mint JWT directly. We no longer overwrite the user's
+        # password with a deterministic derivation of their username — that
+        # bug let anyone with the email log in via /oauth/token/ without
+        # involving Google at all.
         existing = CustomUser.objects.filter(email=email).first()
         if existing:
-            # Generate a deterministic password for authenticate() call
-            username = existing.username
-            password = f"{username}nutenai"
-            existing.set_password(password)
-            existing.save(update_fields=['password'])
-            return JsonResponse({
-                'status': 'existing_user',
-                'username': username,
-                'password': password,
-                'tenant_id': existing.tenant_id,
-                'user_id': existing.id,
-                'role': existing.role,
-            })
+            payload = _mint_jwt_for_user(existing)
+            payload['status'] = 'existing_user'
+            payload['username'] = existing.username
+            return JsonResponse(payload)
 
         # New user
         if mode not in ('create', 'join'):
@@ -555,7 +639,10 @@ def register_google(request):
             username = f"{base_username}{counter}"
             counter += 1
 
-        password = f"{username}nutenai"
+        # Cryptographically random password. The user never types it: their
+        # ongoing auth is via Google → /login-google/ → JWT. If they ever need
+        # username/password login, they go through the password-reset flow.
+        password = secrets.token_urlsafe(32)
 
         with transaction.atomic():
             if mode == 'create':
@@ -591,15 +678,12 @@ def register_google(request):
                     role='employee',
                 )
 
-                return JsonResponse({
-                    'status': 'new_user',
-                    'username': username,
-                    'password': password,
-                    'tenant_id': tenant_id,
-                    'organization': org_name,
-                    'user_id': user.id,
-                    'invite_code': invite.code,
-                })
+                payload = _mint_jwt_for_user(user)
+                payload['status'] = 'new_user'
+                payload['username'] = username
+                payload['organization'] = org_name
+                payload['invite_code'] = invite.code
+                return JsonResponse(payload)
 
             else:  # join
                 if not invite_code_str:
@@ -629,15 +713,11 @@ def register_google(request):
                 invite.use_count += 1
                 invite.save(update_fields=['use_count'])
 
-                return JsonResponse({
-                    'status': 'new_user',
-                    'username': username,
-                    'password': password,
-                    'tenant_id': tenant.id,
-                    'organization': tenant.organization,
-                    'user_id': user.id,
-                    'role': role,
-                })
+                payload = _mint_jwt_for_user(user)
+                payload['status'] = 'new_user'
+                payload['username'] = username
+                payload['organization'] = tenant.organization
+                return JsonResponse(payload)
 
     except IntegrityError as e:
         logger.error(f"Google registration IntegrityError: {e}")

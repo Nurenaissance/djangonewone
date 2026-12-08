@@ -378,19 +378,24 @@ def delete_contact_by_phone(request, phone_number):
 
 @csrf_exempt
 def get_contacts_sql(req):
-    if req.method == "GET":
-        query = "SELECT * FROM public.contacts_contact"
-        conn = get_db_connection()
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute(query)
-                results = cursor.fetchall()
-                columns = [col[0] for col in cursor.description]
-            results = [dict(zip(columns, row)) for row in results]
-            print(results)
-            return JsonResponse(results, safe=False)
-        finally:
-            conn.close()  # FIX: Always close the connection
+    if req.method != "GET":
+        return JsonResponse({"error": "method_not_allowed"}, status=405)
+
+    tenant_id = getattr(req, "tenant_id", None) or req.headers.get("X-Tenant-ID")
+    if not tenant_id:
+        return JsonResponse({"error": "tenant_id required"}, status=400)
+
+    query = "SELECT * FROM public.contacts_contact WHERE tenant_id = %s"
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(query, (tenant_id,))
+            results = cursor.fetchall()
+            columns = [col[0] for col in cursor.description]
+        results = [dict(zip(columns, row)) for row in results]
+        return JsonResponse(results, safe=False)
+    finally:
+        conn.close()
 
 
 def convert_time(datetime_str):
