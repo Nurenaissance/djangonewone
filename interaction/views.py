@@ -294,6 +294,19 @@ def _conversation_kwargs_from_message(message):
         kw["reaction_target_id"] = reaction.get("target_message_id") or reaction.get("message_id")
         kw["reaction_emoji"] = reaction.get("emoji") or None
     # Drop keys whose value is None to keep the row tidy and let DB defaults apply
+    # Guard against varchar overflow: a WhatsApp document filename (or an
+    # unusually long id) can exceed a column limit, and because saves use an
+    # atomic bulk_create, ONE over-long value fails the whole batch and wipes
+    # the entire contact's thread ("No messages found"). Clip to column limits.
+    _MAXLEN = {
+        "message_type": 20, "mime_type": 128, "reaction_emoji": 32,
+        "wa_message_id": 255, "media_id": 255, "media_filename": 255,
+        "quoted_message_id": 255, "reaction_target_id": 255,
+    }
+    for _field, _limit in _MAXLEN.items():
+        _val = kw.get(_field)
+        if isinstance(_val, str) and len(_val) > _limit:
+            kw[_field] = _val[:_limit]
     return {k: v for k, v in kw.items() if v is not None}
 
 

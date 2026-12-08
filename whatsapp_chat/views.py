@@ -1,3 +1,4 @@
+import os
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 import json, requests
@@ -453,7 +454,7 @@ def convert_flow(flow, tenant):
 def reset_fastapi_cache(business_phone_number_id=None):
     try:
         headers = {
-            'X-Api-Key': 'n8n-nuren-2026'  # Auth key for service-to-service calls
+            'X-Api-Key': os.environ.get('N8N_API_KEY', '')  # Auth key for service-to-service calls
         }
         if business_phone_number_id:
             headers['bpid'] = str(business_phone_number_id)
@@ -485,6 +486,9 @@ def insert_whatsapp_tenant_data(request):
         business_phone_number_id =request.headers.get('bpid')
         print("BPID:",business_phone_number_id)
         access_token = data.get('access_token')
+        if access_token:
+            from token_crypto import encrypt as _encrypt_token
+            access_token = _encrypt_token(access_token)   # encrypted at rest since 20 Nov 2026
         account_id = data.get('accountID')
         firstInsertFlag = data.get('firstInsert', False)  # flag to mark the insert of bpid, access token, account id
         hop_nodes = data.get('hop_nodes')

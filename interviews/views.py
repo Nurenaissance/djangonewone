@@ -15,6 +15,35 @@ import re
 
 logger = logging.getLogger(__name__)
 
+
+def detect_language_from_text(text):
+    """Map a piece of text to an interview language code (en/hi/as) by script
+    block. The interview flow's BOT prompts are pre-translated per language,
+    so the dominant script of any bot message is a reliable signal of which
+    language the user picked. Returns None when no script clearly dominates.
+    """
+    if not text:
+        return None
+    devanagari = bengali = latin = 0
+    for ch in text:
+        cp = ord(ch)
+        if 0x0900 <= cp <= 0x097F:
+            devanagari += 1
+        elif 0x0980 <= cp <= 0x09FF:
+            bengali += 1
+        elif ch.isascii() and ch.isalpha():
+            latin += 1
+    # Need a small floor so a stray "Q1" prefix doesn't flip an Assamese
+    # bubble to English.
+    if devanagari >= 3 and devanagari >= bengali:
+        return 'hi'
+    if bengali >= 3 and bengali >= devanagari:
+        return 'as'
+    if latin >= 3:
+        return 'en'
+    return None
+
+
 # ============================================================================
 # TAB DEFINITIONS — single source of truth for dashboard tabs
 # ============================================================================
@@ -633,6 +662,36 @@ def import_from_direct_chat(request):
             'media_caption', 'media_id', 'business_phone_number_id'
         ))
 
+        # Build phone → language map by sampling BOT message scripts.
+        # The interview flow's bot prompts are pre-translated per language,
+        # so a bot bubble's dominant Unicode block reliably indicates the
+        # user's chosen language. Done as one extra query to keep the main
+        # user-only loop unchanged.
+        phone_to_language = {}
+        try:
+            bot_msgs = (
+                Conversation.objects
+                .filter(tenant=tenant, sender='bot')
+                .exclude(message_text__isnull=True)
+                .exclude(message_text='')
+                .order_by('contact_id', '-date_time')
+                .values('contact_id', 'message_text')
+            )
+            seen_per_phone = {}
+            for row in bot_msgs.iterator():
+                phone = extract_phone_number(row['contact_id'])
+                if phone_to_language.get(phone):
+                    continue  # already locked in
+                seen_per_phone.setdefault(phone, 0)
+                if seen_per_phone[phone] >= 5:
+                    continue  # only sample first 5 bot msgs per phone
+                seen_per_phone[phone] += 1
+                lang = detect_language_from_text(row['message_text'])
+                if lang:
+                    phone_to_language[phone] = lang
+        except Exception as e:
+            logger.warning(f"Language detection skipped due to: {e}")
+
         logger.info(f"Import: Found {len(conversations)} user messages")
 
         # Group by phone
@@ -755,6 +814,7 @@ def import_from_direct_chat(request):
                     question2=question2,
                     question3=question3,
                     question4=question4,
+                    language=phone_to_language.get(phone),
                 ))
 
         # Bulk create all entries at once (FAST!)
@@ -891,6 +951,7 @@ def public_interview_submit(request):
         calibration_audio_file = request.FILES.get('calibration_audio')
         part1_audio_file = request.FILES.get('part1_audio')
         part2_audio_file = request.FILES.get('part2_audio')
+        introduction_audio_file = request.FILES.get('introduction_audio')  # optional
 
         if not all([calibration_audio_file, part1_audio_file, part2_audio_file]):
             return Response(
@@ -939,6 +1000,16 @@ def public_interview_submit(request):
             file_extension='wav'
         )
 
+        introduction_url = ''
+        if introduction_audio_file:
+            introduction_url = azure_client.upload_audio_file(
+                file_data=introduction_audio_file,
+                candidate_name=candidate_name,
+                interview_type=interview_type,
+                part_name='introduction',
+                file_extension='wav'
+            )
+
         # Check if all uploads succeeded
         if not all([calibration_url, part1_url, part2_url]):
             logger.error("One or more audio files failed to upload to Azure Storage")
@@ -961,6 +1032,7 @@ def public_interview_submit(request):
             interview_type=interview_type,
             flow_name='naad_2.0_interview',
             calibration_audio=calibration_url,
+            introduction_audio=introduction_url,
             part1_audio=part1_url,
             part2_audio=part2_url,
             status='completed',
@@ -1162,9 +1234,9 @@ def public_candidate_audio_upload(request):
                 {"success": False, "error": "interview_type must be 'vidushi' or 'maan_vidushi'"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if part_name not in ('calibration', 'part1', 'part2'):
+        if part_name not in ('calibration', 'introduction', 'part1', 'part2'):
             return Response(
-                {"success": False, "error": "part_name must be 'calibration', 'part1', or 'part2'"},
+                {"success": False, "error": "part_name must be 'calibration', 'introduction', 'part1', or 'part2'"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -1255,6 +1327,7 @@ def public_interview_finalize(request):
         calibration_url = (request.data.get('calibration_url') or '').strip()
         part1_url = (request.data.get('part1_url') or '').strip()
         part2_url = (request.data.get('part2_url') or '').strip()
+        introduction_url = (request.data.get('introduction_url') or '').strip()
 
         # Specific per-field validation messages — the frontend will
         # surface these verbatim.
@@ -1305,6 +1378,7 @@ def public_interview_finalize(request):
             interview_type=interview_type,
             flow_name='naad_2.0_interview',
             calibration_audio=calibration_url,
+            introduction_audio=introduction_url,
             part1_audio=part1_url,
             part2_audio=part2_url,
             status='completed',

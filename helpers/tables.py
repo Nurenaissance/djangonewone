@@ -27,13 +27,20 @@ table_mappings = {
 }
 
 def get_db_connection():
+    # Reads the same env vars Django's settings.DATABASES uses so raw psycopg2
+    # callers hit the same database as the ORM. Previously hardcoded to the
+    # Azure DB even after the rest of the stack moved to Hetzner, which caused
+    # silent cross-database divergence in bulk uploads, Celery tasks, and the
+    # whatsapp_chat raw queries.
+    import os
     return psycopg2.connect(
-            dbname="nurenpostgres_Whatsapp",
-            user="nurenai",
-            password="Biz1nurenWar*",
-            host="nurenaistore.postgres.database.azure.com",
-            port="5432"
-        )
+        dbname=os.environ["DB_NAME"],
+        user=os.environ["DB_USER"],
+        password=os.environ["DB_PASSWORD"],
+        host=os.environ["DB_HOST"],
+        port=os.environ.get("DB_PORT", "5432"),
+        sslmode=os.environ.get("DB_SSL_MODE", "prefer"),
+    )
 
 
 def fetch_table(table_name: str):

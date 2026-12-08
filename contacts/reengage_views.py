@@ -1,8 +1,10 @@
+import os
+from token_crypto import decrypt as _decrypt_token
 """
 Reusable, multi-tenant 9-hour re-engagement reminder.
 
 POST /reengage/run?tenant=<id>[&dry_run=1][&min_hours=9][&max_hours=22][&limit=50]
-Auth: X-Api-Key: n8n-nuren-2026 (server-to-server, called by an n8n schedule).
+Auth: X-Api-Key (value from the N8N_API_KEY env var; server-to-server, called by an n8n schedule).
 
 A contact is "due" when their LATEST message is a bot message that ends with a
 question ("?"), sent between min_hours and max_hours ago (so we stay inside
@@ -27,7 +29,7 @@ from whatsapp_chat.models import WhatsappTenantData
 
 logger = logging.getLogger(__name__)
 NODE_SEND_URL = "https://webhook.nuren.ai/sendMessage"
-N8N_API_KEY = "n8n-nuren-2026"
+N8N_API_KEY = os.environ.get("N8N_API_KEY", "")
 
 
 def _decrypt(enc, key):
@@ -115,7 +117,7 @@ class ReengageRunView(APIView):
                     requests.post(NODE_SEND_URL,
                         json={"custom": True, "phone": cid,
                               "business_phone_number_id": wtd.business_phone_number_id,
-                              "access_token": wtd.access_token, "tenant_id": tenant_id,
+                              "access_token": _decrypt_token(wtd.access_token), "tenant_id": tenant_id,
                               "message": {"type": "text", "text": {"body": reminder}}},
                         headers={"Content-Type": "application/json", "X-Api-Key": N8N_API_KEY,
                                  "X-Tenant-Id": tenant_id}, timeout=20)

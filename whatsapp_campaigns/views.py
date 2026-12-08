@@ -1,3 +1,4 @@
+from token_crypto import decrypt as _decrypt_token
 
 
 
@@ -29,7 +30,7 @@ class WhatsappCampaignView(APIView):
                 "id": campaign.id,
                 "name": campaign.name,
                 # "bpid": campaign.bpid,
-                # "access_token": campaign.access_token,
+                # "access_token": _decrypt_token(campaign.access_token),
                 # "account_id": campaign.account_id,
                 "tenant_id": campaign.tenant.id,
                 "phone": campaign.phone,
@@ -43,7 +44,7 @@ class WhatsappCampaignView(APIView):
                 "id": campaign.id,
                 "name": campaign.name,
                 "bpid": campaign.bpid,
-                "access_token": campaign.access_token,
+                "access_token": _decrypt_token(campaign.access_token),
                 "account_id": campaign.account_id,
                 "tenant_id": campaign.tenant.id,
                 "phone": campaign.phone,

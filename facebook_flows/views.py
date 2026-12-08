@@ -1,3 +1,4 @@
+from token_crypto import decrypt as _decrypt_token
 from django.forms.models import model_to_dict
 import json, requests
 from django.views import View
@@ -35,8 +36,8 @@ class FlowsView(View):
         data = {"name": name, "categories": categories, "flow_json": json.dumps(flow_json), "publish": publish}
 
         account_id = whatsapp_data.business_account_id
-        access_token = whatsapp_data.access_token
-        url = "https://graph.facebook.com/v22.0"
+        access_token = _decrypt_token(whatsapp_data.access_token)
+        url = "https://graph.facebook.com/v25.0"
 
         response = requests.post(f"{url}/{account_id}/flows", data, headers={'Authorization': f"Bearer {access_token}"})
         

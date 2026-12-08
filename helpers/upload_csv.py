@@ -30,7 +30,13 @@ def _get_openai_client():
     return _openai_client
 
 def get_tableFields(table_name):
-    query = f"SELECT * FROM {table_name} LIMIT 0"  # Use LIMIT 0 to avoid fetching actual data
+    # Defense in depth: callers normally pass an allowlisted value from
+    # table_mappings, but reject anything that isn't a bare SQL identifier so
+    # this function is safe regardless of who imports it.
+    if not table_name or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table_name):
+        raise ValueError(f"Invalid table name: {table_name!r}")
+    from psycopg2 import sql
+    query = sql.SQL("SELECT * FROM {} LIMIT 0").format(sql.Identifier(table_name))
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
@@ -42,7 +48,7 @@ def get_tableFields(table_name):
     finally:
         cursor.close()
         conn.close()
-    
+
     return column_names
 
 SYSTEM_PROMPT = """

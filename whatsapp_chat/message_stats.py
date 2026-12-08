@@ -433,3 +433,125 @@ def refresh_status(request):
     except Exception as e:
         print("Error occured in refresh_status: ", e)
         return JsonResponse({"Success": False, "message": e})
+
+
+# ---------------------------------------------------------------------------
+# Broadcast analytics: server-side aggregation of IndividualMessageStatistics
+# per bulk send (template / group / campaign). Rates are computed over ALL
+# rows for the tenant (no 1000-row cap), so bulk sends of thousands report
+# accurate delivery / read / failure rates.
+#
+# status field holds the LATEST status per message (sent -> delivered -> read,
+# or failed). read implies delivered, so delivered = (delivered OR read).
+# ---------------------------------------------------------------------------
+@csrf_exempt
+def broadcast_analytics(request):
+    from django.db.models import Count, Q, Max, Min
+    from django.utils import timezone
+    from datetime import timedelta
+
+    tenant_id = request.headers.get('X-Tenant-Id') or request.headers.get('X-Tenant-ID') or request.GET.get('tenant_id')
+    if not tenant_id:
+        return JsonResponse({"error": "X-Tenant-Id header (or tenant_id) is required"}, status=400)
+
+    qs = IndividualMessageStatistics.objects.filter(
+        tenant_id=tenant_id, type__isnull=False, type_identifier__isnull=False
+    )
+
+    days = request.GET.get('days')
+    if days:
+        try:
+            qs = qs.filter(timestamp__gte=timezone.now() - timedelta(days=int(days)))
+        except (ValueError, TypeError):
+            pass
+
+    type_filter = request.GET.get('type')            # template | group | campaign
+    if type_filter:
+        qs = qs.filter(type=type_filter)
+
+    rows = qs.values('type', 'type_identifier', 'template_name').annotate(
+        total=Count('id'),
+        delivered=Count('id', filter=Q(status__in=['delivered', 'read'])),
+        read=Count('id', filter=Q(status='read')),
+        failed=Count('id', filter=Q(status='failed')),
+        sent_only=Count('id', filter=Q(status='sent')),
+        last_sent=Max('timestamp'),
+        first_sent=Min('timestamp'),
+    ).order_by('-last_sent')
+
+    def rate(part, whole):
+        return round(part * 100.0 / whole, 1) if whole else 0.0
+
+    campaigns = []
+    tot = deliv = rd = fl = sent = 0
+    for r in rows:
+        t = r['total']
+        campaigns.append({
+            "type": r['type'],
+            "name": r['type_identifier'],
+            "template_name": r['template_name'],
+            "total": t,
+            "delivered": r['delivered'],
+            "read": r['read'],
+            "failed": r['failed'],
+            "sent_only": r['sent_only'],
+            "delivery_rate": rate(r['delivered'], t),
+            "read_rate": rate(r['read'], t),
+            "failed_rate": rate(r['failed'], t),
+            "last_sent": r['last_sent'],
+            "first_sent": r['first_sent'],
+        })
+        tot += t; deliv += r['delivered']; rd += r['read']; fl += r['failed']; sent += r['sent_only']
+
+    summary = {
+        "total": tot,
+        "delivered": deliv,
+        "read": rd,
+        "failed": fl,
+        "sent_only": sent,
+        "delivery_rate": rate(deliv, tot),
+        "read_rate": rate(rd, tot),
+        "failed_rate": rate(fl, tot),
+        "campaign_count": len(campaigns),
+    }
+    return JsonResponse({"summary": summary, "campaigns": campaigns}, status=200)
+
+
+# ---------------------------------------------------------------------------
+# Per-campaign recipient drill-down: list the actual numbers + their status
+# for one bulk send. status=undelivered returns everyone NOT delivered/read
+# (i.e. failed + sent-but-unconfirmed) — the "who didn't get it" list.
+# ---------------------------------------------------------------------------
+@csrf_exempt
+def broadcast_recipients(request):
+    from django.utils import timezone
+    from datetime import timedelta
+
+    tenant_id = request.headers.get('X-Tenant-Id') or request.headers.get('X-Tenant-ID') or request.GET.get('tenant_id')
+    type_identifier = request.GET.get('type_identifier')
+    if not tenant_id or not type_identifier:
+        return JsonResponse({"error": "X-Tenant-Id and type_identifier are required"}, status=400)
+
+    qs = IndividualMessageStatistics.objects.filter(tenant_id=tenant_id, type_identifier=type_identifier)
+
+    days = request.GET.get('days')
+    if days:
+        try:
+            qs = qs.filter(timestamp__gte=timezone.now() - timedelta(days=int(days)))
+        except (ValueError, TypeError):
+            pass
+
+    status_filter = request.GET.get('status')  # all | undelivered | delivered | read | failed | sent
+    if status_filter == 'undelivered':
+        qs = qs.exclude(status__in=['delivered', 'read'])
+    elif status_filter == 'delivered':
+        # 'delivered' includes read (read implies delivered)
+        qs = qs.filter(status__in=['delivered', 'read'])
+    elif status_filter and status_filter != 'all':
+        qs = qs.filter(status=status_filter)
+
+    recipients = [
+        {"phone": r["userPhone"], "status": r["status"], "timestamp": r["timestamp"], "template_name": r["template_name"]}
+        for r in qs.values("userPhone", "status", "timestamp", "template_name").order_by("status", "userPhone")[:5000]
+    ]
+    return JsonResponse({"type_identifier": type_identifier, "count": len(recipients), "recipients": recipients}, status=200)

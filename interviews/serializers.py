@@ -17,6 +17,7 @@ class InterviewResponseSerializer(serializers.ModelSerializer):
     audio_count = serializers.SerializerMethodField(help_text="Number of audio files uploaded")
     has_part1_audio = serializers.SerializerMethodField(help_text="Whether Part 1 audio exists")
     has_part2_audio = serializers.SerializerMethodField(help_text="Whether Part 2 audio exists")
+    language_display = serializers.SerializerMethodField(help_text="Human-readable language label")
 
     class Meta:
         model = InterviewResponse
@@ -45,6 +46,7 @@ class InterviewResponseSerializer(serializers.ModelSerializer):
             'user_agent',
             'created_at',
             'updated_at',
+            'language',
             # User-friendly fields for dashboard
             'interview_date',
             'interview_time',
@@ -56,8 +58,14 @@ class InterviewResponseSerializer(serializers.ModelSerializer):
             'audio_count',
             'has_part1_audio',
             'has_part2_audio',
+            'language_display',
         ]
         read_only_fields = ['id', 'timestamp', 'created_at', 'updated_at']
+
+    LANGUAGE_LABELS = {'en': 'English', 'hi': 'Hindi', 'as': 'Assamese'}
+
+    def get_language_display(self, obj):
+        return self.LANGUAGE_LABELS.get(obj.language, '—')
 
     def get_interview_date(self, obj):
         """Return formatted date like 'Jan 21, 2026'"""

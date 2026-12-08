@@ -30,6 +30,12 @@ def _env_list(name, default):
 _DEFAULT_ORIGINS = [
     "https://nuren.ai",
     "https://www.nuren.ai",
+    # The production SPA is served from nurenai.in as well as nuren.ai. Without
+    # both apex+www here the browser drops the login response with no CORS
+    # headers, which surfaces to the user as "Invalid credentials" even though
+    # the POST succeeded server-side.
+    "https://nurenai.in",
+    "https://www.nurenai.in",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
     "http://localhost:5173",
@@ -40,6 +46,8 @@ CSRF_TRUSTED_ORIGINS = list(set(
         "https://api.nuren.ai",
         "https://nuren.ai",
         "https://www.nuren.ai",
+        "https://nurenai.in",
+        "https://www.nurenai.in",
     ]
 ))
 
@@ -58,6 +66,7 @@ CORS_ALLOWED_ORIGINS = list(set(
 CORS_ALLOWED_ORIGIN_REGEXES = [
     r"^https://.*\.vercel\.app$",
     r"^https://.*\.nuren\.ai$",
+    r"^https://.*\.nurenai\.in$",
 ]
 
 CORS_ALLOW_HEADERS = list(default_headers) + [

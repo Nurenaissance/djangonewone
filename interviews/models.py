@@ -37,6 +37,24 @@ class InterviewResponse(models.Model):
         help_text='Type of interview: Vidushi or Maan Vidushi'
     )
 
+    # Language the interview was conducted in. Detected at import time from
+    # the script of the BOT prompts in the conversation (Devanagari → 'hi',
+    # Bengali/Assamese block → 'as', else 'en'). Mirrors the
+    # WhatsappTenantData.language column. Null for legacy rows.
+    LANGUAGE_CHOICES = [
+        ('en', 'English'),
+        ('hi', 'Hindi'),
+        ('as', 'Assamese'),
+    ]
+    language = models.CharField(
+        max_length=10,
+        choices=LANGUAGE_CHOICES,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text='Language the interview was conducted in (en/hi/as)'
+    )
+
     # Timestamp
     timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
 
@@ -80,6 +98,12 @@ class InterviewResponse(models.Model):
         blank=True,
         null=True,
         help_text='Azure Blob Storage URL for Part 2 audio (Q4-Q6 for Vidushi, Q5-Q8 for Maan Vidushi)'
+    )
+    introduction_audio = models.URLField(
+        max_length=500,
+        blank=True,
+        null=True,
+        help_text='Azure Blob Storage URL for the Self-Introduction recording (Introduce yourself)'
     )
 
     # Legacy fields (keep for backward compatibility with existing data)
