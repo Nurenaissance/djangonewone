@@ -1,0 +1,8 @@
+# Scans staged changes for committed secrets. Install once:
+#   pip install pre-commit && pre-commit install
+# Then every `git commit` runs the checks; bypass with --no-verify (not recommended).
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.18.4
+    hooks:
+      - id: gitleaks
