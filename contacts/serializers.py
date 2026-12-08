@@ -23,30 +23,27 @@ class ContactSerializer(serializers.ModelSerializer):
 
         # return cleaned_phone
 
-        # Define supported country codes and their lengths
-        country_codes = {
-            '91': 10,  # India: 91 + 10 digits
-            '971': 9,  # UAE: 971 + 9 digits
-            # Add more country codes as needed
-        }
-        
-        # Check if the number already starts with a supported country code
-        for code, length in country_codes.items():
-            if cleaned_phone.startswith(code) and len(cleaned_phone) == len(code) + length:
-                return cleaned_phone
-        
-        # If no country code detected, check if it's a valid local number
+        # Accept any E.164 number rather than a hand-maintained whitelist.
+        #
+        # This previously allowed only '91' + 10 and '971' + 9 digits. Every
+        # other country raised ValidationError, so addContact() failed and no
+        # Contact row was created. The conversation still landed in
+        # interaction_conversation, but direct chat joins conversations to
+        # contacts, so the thread was invisible there. Notifications read off
+        # the socket emit and never touch contacts, which is why foreign
+        # numbers appeared in notifications and nowhere else.
+        #
+        # E.164 permits at most 15 digits including the country code; 8 is below
+        # any real international subscriber number, so it still rejects junk.
         if len(cleaned_phone) == 10:
-            # Default to Indian number if no country code
+            # No country code present. This platform is India-first, so keep
+            # the long-standing default rather than guessing.
             return f"91{cleaned_phone}"
-        
-        # If we reach here, the number format is not recognized
-        valid_formats = [
-            f"{code} + {length} digits" for code, length in country_codes.items()
-        ]
-        valid_formats.append("10 digits (will be prefixed with 91)")
-        
-        raise serializers.ValidationError(
-            f"Invalid phone number format. Supported formats: {', '.join(valid_formats)}."
-        )
 
+        if 8 <= len(cleaned_phone) <= 15:
+            return cleaned_phone
+
+        raise serializers.ValidationError(
+            "Invalid phone number. Expected 8-15 digits including the country "
+            "code (E.164), or 10 digits for an Indian number."
+        )
